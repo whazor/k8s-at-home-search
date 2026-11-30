@@ -164,6 +164,7 @@ export async function collector(
   from flux_helm_release rel
   join flux_oci_repository flor
   on rel.helm_repo_name = flor.name and 
+  rel.repo_name = flor.repo_name and
   rel.chart_ref_kind = 'OCIRepository'
   and (
     flor.namespace = rel.helm_repo_namespace
