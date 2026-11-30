@@ -3,6 +3,7 @@ import re
 from typing import Optional
 
 from info_model import InfoModel
+from scanners.flux_oci_repository import inline_oci_repository_name
 
 # release_name, chart_name, repo_name, hajimari_icon, amount_lines, url, timestamp
 
@@ -39,7 +40,7 @@ class FluxHelmReleaseScanner:
   def check(self, walk) -> bool:
     return walk('apiVersion', lambda x: x.startswith(self.api_version)) and \
       walk('kind', lambda x: x == self.kind) and \
-      (self._helm_or_git_repo(walk) or self._oci_repo(walk)) and \
+      (self._helm_or_git_repo(walk) or self._oci_repo(walk) or self._inline_oci_repo(walk)) and \
       walk('metadata.name', lambda x: re.match(r'^[^{}]+$', x) is not None)
 
   def _helm_or_git_repo(self, walk):
@@ -49,14 +50,26 @@ class FluxHelmReleaseScanner:
   def _oci_repo(self, walk):
       return walk('spec.chartRef.kind', lambda x: x == "OCIRepository")
 
+  # Flux 2.10+: OCIRepository source defined inline under spec.chart.spec
+  def _inline_oci_repo(self, walk):
+      return walk('spec.chart.kind', lambda x: x == "OCIRepository") and \
+        walk('spec.chart.spec.url', lambda x: x is not None)
+
   def parse(self, walk, rest: InfoModel) -> FluxHelmRelease:
     release_name = walk('metadata.name')
     namespace = walk('metadata.namespace')
-    chart_name = walk('spec.chart.spec.chart') or walk('spec.chartRef.name')
-    chart_version = walk('spec.chart.spec.version')
-    helm_repo_name = walk('spec.chart.spec.sourceRef.name') or walk('spec.chartRef.name')
-    helm_repo_namespace = walk('spec.chart.spec.sourceRef.namespace') or walk('spec.chartRef.namespace')
-    chart_ref_kind = walk('spec.chart.spec.sourceRef.kind') or walk('spec.chartRef.kind')
+    if self._inline_oci_repo(walk):
+      chart_name = walk('spec.chart.spec.url', lambda x: x.rstrip('/').split('/')[-1])
+      chart_version = walk('spec.chart.spec.ref.tag')
+      helm_repo_name = inline_oci_repository_name(walk)
+      helm_repo_namespace = namespace
+      chart_ref_kind = walk('spec.chart.kind')
+    else:
+      chart_name = walk('spec.chart.spec.chart') or walk('spec.chartRef.name')
+      chart_version = walk('spec.chart.spec.version')
+      helm_repo_name = walk('spec.chart.spec.sourceRef.name') or walk('spec.chartRef.name')
+      helm_repo_namespace = walk('spec.chart.spec.sourceRef.namespace') or walk('spec.chartRef.namespace')
+      chart_ref_kind = walk('spec.chart.spec.sourceRef.kind') or walk('spec.chartRef.kind')
     values = walk('spec.values')
     
     
