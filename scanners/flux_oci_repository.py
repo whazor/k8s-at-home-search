@@ -5,6 +5,13 @@ from info_model import InfoModel
 
 # name, tag, url, namespace
 
+def inline_oci_repository_name(walk) -> str:
+  # helm-controller names the OCIRepository it generates for an inline
+  # `spec.chart.kind: OCIRepository` source <namespace>-<name>
+  release_name = walk('metadata.name')
+  namespace = walk('metadata.namespace')
+  return f"{namespace}-{release_name}" if namespace else release_name
+
 class FluxOCIRepository(InfoModel):
   name: str
   tag: str
@@ -15,13 +22,16 @@ class FluxOCIRepository(InfoModel):
 class FluxOCIRepositoryScanner:
   api_version = "source.toolkit.fluxcd.io"
   kind = "OCIRepository"
+  helm_release_api_version = "helm.toolkit.fluxcd.io"
   def pre_check(self, stream) -> bool:
     try:
       contains_api_version = False
       contains_kind = False
       for line in stream:
-        if line.strip().startswith("apiVersion: " + self.api_version):
+        if line.strip().startswith("apiVersion: " + self.api_version) or \
+          line.strip().startswith("apiVersion: " + self.helm_release_api_version):
           contains_api_version = True
+        # also matches the indented `kind: OCIRepository` of an inline HelmRelease chart source
         if line.strip() == "kind: " + self.kind:
           contains_kind = True
         if contains_api_version and contains_kind:
@@ -31,14 +41,30 @@ class FluxOCIRepositoryScanner:
     return False
 
   def check(self, walk) -> bool:
-    return walk('apiVersion', lambda x: x.startswith(self.api_version)) and \
-      walk('kind', lambda x: x == self.kind) and \
+    return (self._oci_repository(walk) or self._inline_helm_release_source(walk)) and \
       walk('metadata.name', lambda x: re.match(r'^[^{}]+$', x) is not None)
-    
+
+  def _oci_repository(self, walk):
+    return walk('apiVersion', lambda x: x.startswith(self.api_version)) and \
+      walk('kind', lambda x: x == self.kind)
+
+  # HelmRelease with `spec.chart.kind: OCIRepository` (Flux 2.10+): the source is defined inline
+  # under spec.chart.spec and helm-controller creates the OCIRepository from it
+  def _inline_helm_release_source(self, walk):
+    return walk('apiVersion', lambda x: x.startswith(self.helm_release_api_version)) and \
+      walk('kind', lambda x: x == "HelmRelease") and \
+      walk('spec.chart.kind', lambda x: x == self.kind) and \
+      walk('spec.chart.spec.url', lambda x: x is not None)
+
   def parse(self, walk, rest: InfoModel) -> FluxOCIRepository:
-    name = walk('metadata.name')
-    tag = walk('spec.ref.tag')
-    url = walk('spec.url')
+    if self._inline_helm_release_source(walk):
+      name = inline_oci_repository_name(walk)
+      tag = walk('spec.chart.spec.ref.tag')
+      url = walk('spec.chart.spec.url')
+    else:
+      name = walk('metadata.name')
+      tag = walk('spec.ref.tag')
+      url = walk('spec.url')
     namespace = walk('metadata.namespace')
 
     return FluxOCIRepository.parse_obj(rest.dict() | {
